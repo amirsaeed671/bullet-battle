@@ -242,6 +242,14 @@ function handleGameEvent(ev) {
       }
       break;
 
+    case 'overheat':
+      sound.playDryClick();
+      renderer.spawnBounceFX(ev.x, ev.y, 0, -1, '#ff3b30');
+      if (ev.slot === localSlot) {
+        renderer.showBanner('OVERHEAT!', '#ff3b30', 0.7);
+      }
+      break;
+
     case 'bounce':
       sound.playBounce(0.6);
       renderer.spawnBounceFX(ev.x, ev.y, ev.nx, ev.ny, ev.color);
@@ -765,7 +773,8 @@ function refreshScoreboardHUD() {
       let pipsHtml = '';
       for (let i = 0; i < PHYSICS.MAX_AMMO; i++) {
         const filled = i < g.ammo;
-        pipsHtml += `<span class="score-pip" style="background:${filled ? g.color : 'rgba(255,255,255,0.14)'}"></span>`;
+        const pipColor = g.overheat > 0 ? '#ff3b30' : filled ? g.color : 'rgba(255,255,255,0.14)';
+        pipsHtml += `<span class="score-pip" style="background:${pipColor}"></span>`;
       }
       return `
         <div class="score-chip ${g.alive ? '' : 'eliminated'}" style="border-color:${isMe ? g.color : 'rgba(255,255,255,0.18)'}">

@@ -557,7 +557,7 @@ export class ClientStateInterpolator {
     for (const arr of snap.g) {
       const [
         slot, x, y, vx, vy, angle, omega, flipY,
-        aliveInt, hp, ammo, recoilAnim, score, kills
+        aliveInt, hp, ammo, recoilAnim, score, kills, overheat = 0
       ] = arr;
       seenSlots.add(slot);
       const meta = this.rosterMeta.get(slot) || {
@@ -586,7 +586,8 @@ export class ClientStateInterpolator {
           ammo,
           recoilAnim,
           score,
-          kills
+          kills,
+          overheat
         };
         this.guns.push(g);
       } else {
@@ -610,6 +611,7 @@ export class ClientStateInterpolator {
         g.recoilAnim = Math.max(g.recoilAnim * 0.6, recoilAnim);
         g.score = score;
         g.kills = kills;
+        g.overheat = overheat;
       }
     }
     this.guns = this.guns.filter((g) => seenSlots.has(g.slot));

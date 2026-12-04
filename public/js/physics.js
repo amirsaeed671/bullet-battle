@@ -89,6 +89,8 @@ export class DuelPhysicsWorld {
         ammo: PHYSICS.MAX_AMMO,
         ammoRegenTimer: 0,
         fireCooldown: 0,
+        overheat: 0,
+        shotTimes: [],
         recoilAnim: 0,
         botThinkTimer: 0,
         idleTimer: 0
@@ -143,6 +145,8 @@ export class DuelPhysicsWorld {
       gun.ammo = PHYSICS.MAX_AMMO;
       gun.ammoRegenTimer = 0;
       gun.fireCooldown = 0;
+      gun.overheat = 0;
+      gun.shotTimes = [];
       gun.recoilAnim = 0;
       gun.botThinkTimer = 0.18 + Math.random() * 0.22;
       gun.idleTimer = 0;
@@ -194,7 +198,7 @@ export class DuelPhysicsWorld {
     if (!gun || !gun.alive) return false;
     if (gun.fireCooldown > 0) return false;
 
-    if (gun.ammo < 1) {
+    if (gun.overheat > 0 || gun.ammo < 1) {
       gun.fireCooldown = 0.12;
       this.onEvent({ type: 'dry_click', slot: gun.slot, x: gun.x, y: gun.y });
       return false;
@@ -202,6 +206,21 @@ export class DuelPhysicsWorld {
 
     gun.ammo -= 1;
     gun.fireCooldown = PHYSICS.FIRE_COOLDOWN;
+    gun.ammoRegenTimer = 0; // chambers only recharge once you stop firing
+
+    // Track the last MAX_AMMO shot times; dumping the full magazine too fast overheats the gun
+    gun.shotTimes.push(this.simTime);
+    if (gun.shotTimes.length > PHYSICS.MAX_AMMO) gun.shotTimes.shift();
+    if (
+      gun.ammo === 0 &&
+      gun.shotTimes.length === PHYSICS.MAX_AMMO &&
+      this.simTime - gun.shotTimes[0] <= PHYSICS.RAPID_DUMP_WINDOW
+    ) {
+      gun.overheat = PHYSICS.OVERHEAT_PENALTY;
+      gun.ammoRegenTimer = 0;
+      gun.shotTimes = [];
+      this.onEvent({ type: 'overheat', slot: gun.slot, x: gun.x, y: gun.y, color: gun.color });
+    }
     gun.recoilAnim = 1.0;
     gun.idleTimer = 0;
 
@@ -328,6 +347,7 @@ export class DuelPhysicsWorld {
   }
 
   stepPhysics(dt, checkWinCondition) {
+    this.simTime = (this.simTime || 0) + dt;
     const leftBound = ARENA.PADDING_X;
     const rightBound = ARENA.WIDTH - ARENA.PADDING_X;
     const topBound = ARENA.PADDING_TOP;
@@ -341,8 +361,12 @@ export class DuelPhysicsWorld {
       gun.recoilAnim = Math.max(0, gun.recoilAnim - dt * 5.2);
       gun.idleTimer += dt;
 
-      // Regenerate cyber revolver chambers
-      if (gun.ammo < PHYSICS.MAX_AMMO) {
+      // Overheat lockout: no firing and no chamber regen until it cools down
+      if (gun.overheat > 0) {
+        gun.overheat = Math.max(0, gun.overheat - dt);
+        gun.ammoRegenTimer = 0;
+      } else if (gun.ammo < PHYSICS.MAX_AMMO) {
+        // Regenerate cyber revolver chambers
         gun.ammoRegenTimer += dt;
         if (gun.ammoRegenTimer >= PHYSICS.AMMO_REGEN_TIME) {
           gun.ammoRegenTimer -= PHYSICS.AMMO_REGEN_TIME;
@@ -632,7 +656,7 @@ export class DuelPhysicsWorld {
 
   updateBotAI(bot, dt) {
     bot.botThinkTimer -= dt;
-    if (bot.botThinkTimer > 0 || bot.fireCooldown > 0 || bot.ammo < 1) return;
+    if (bot.botThinkTimer > 0 || bot.fireCooldown > 0 || bot.overheat > 0 || bot.ammo < 1) return;
 
     const profile = BOT_DIFFICULTIES[bot.botDifficulty] || BOT_DIFFICULTIES.outlaw;
 
@@ -700,7 +724,8 @@ export class DuelPhysicsWorld {
         g.ammo,
         Math.round(g.recoilAnim * 100) / 100,
         g.score,
-        g.kills
+        g.kills,
+        Math.round(g.overheat * 100) / 100
       ]),
       b: this.bullets.map((b) => [
         b.id,
