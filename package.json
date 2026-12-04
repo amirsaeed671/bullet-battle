@@ -1,0 +1,15 @@
+{
+  "name": "neon-outlaw-pistol-duel",
+  "version": "1.0.0",
+  "description": "Neon Cyber-Western Physics Dropping Pistol Duel with up to 5-Player PeerJS WebRTC Multiplayer & AI Bots",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "peer": "^1.0.2",
+    "peerjs": "^1.5.4"
+  }
+}
