@@ -99,8 +99,11 @@ export class PeerNetworkManager {
       this.hostConn = null;
     }
     if (this.peer) {
-      try { this.peer.destroy(); } catch (_) {}
+      // Clear the reference first: destroy() emits 'disconnected' synchronously and
+      // the reconnect handler must see this peer as stale.
+      const old = this.peer;
       this.peer = null;
+      try { old.destroy(); } catch (_) {}
     }
     if (this.retryTimer) {
       clearTimeout(this.retryTimer);
