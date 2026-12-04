@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#060510" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Neon Outlaw" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <title>NEON OUTLAW — Cyber Pistol Physics Duel (WebRTC 5P)</title>
+  <link rel="stylesheet" href="./css/style.css" />
+  <script src="./vendor/peerjs.min.js"></script>
+  <script>
+    if (!window.Peer) {
+      document.write('<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"><\/script>');
+    }
+  </script>
+</head>
+<body>
+  <div id="app">
+    <div id="canvas-stage">
+      <canvas id="game-canvas" width="1280" height="720"></canvas>
+
+      <!-- IN-GAME HUD LAYER -->
+      <div id="hud-layer" class="hidden">
+        <div class="hud-top">
+          <div id="scoreboard-strip" class="scoreboard-strip"></div>
+          <div class="hud-controls">
+            <span id="hud-round-badge" class="status-pill">ROUND 1</span>
+            <button id="btn-hud-fullscreen" class="btn btn-ghost" title="Toggle Fullscreen">⛶</button>
+            <button id="btn-hud-mute" class="btn btn-ghost" title="Toggle Synth Audio">🔊 AUDIO</button>
+            <button id="btn-hud-leave" class="btn btn-ghost" title="Leave Duel">✕ EXIT</button>
+          </div>
+        </div>
+        <div id="hud-fire-hint" class="hud-bottom-hint">
+          TAP SCREEN • CLICK • OR PRESS [SPACE] TO FIRE &amp; RECOIL-FLIP
+        </div>
+      </div>
+
+      <!-- LIVE KILL FEED -->
+      <div id="kill-feed"></div>
+
+    </div>
+
+      <!-- 1. MAIN MENU OVERLAY -->
+      <div id="screen-menu" class="overlay-screen">
+        <div class="cyber-card">
+          <div class="brand-header">
+            <span class="eyebrow-tag">NEON CYBER-WESTERN • WEBRTC MULTIPLAYER</span>
+            <h1 class="game-title">NEON OUTLAW: PISTOL DROP</h1>
+            <p class="game-subtitle">
+              Gravity-dropping revolvers, physics recoil backflips &amp; one-shot laser eliminations for 2–5 Gunslingers.
+            </p>
+          </div>
+
+          <div class="callsign-bar">
+            <label for="input-callsign">GUNSLINGER CALLSIGN</label>
+            <input
+              id="input-callsign"
+              class="cyber-input"
+              type="text"
+              maxlength="16"
+              placeholder="CYAN SUNDANCE"
+              value="CYAN SUNDANCE"
+            />
+            <button id="btn-menu-mute" class="btn btn-ghost">🔊 SYNTH AUDIO: ON</button>
+          </div>
+
+          <div class="mode-grid">
+            <!-- Instant 1v1 vs Bot -->
+            <div class="mode-box">
+              <div>
+                <h3>⚡ QUICK DUEL (VS BOT)</h3>
+                <p>Drop straight into the classic 2-pistol duel: your cyber-revolver vs an Outlaw AI Bot.</p>
+              </div>
+              <button id="btn-quick-bot" class="btn btn-cyan">PLAY 1v1 VS BOT</button>
+            </div>
+
+            <!-- Host Up to 5 Players via PeerJS WebRTC -->
+            <div class="mode-box">
+              <div>
+                <h3>🌐 HOST WEBRTC DUEL</h3>
+                <p>Create a PeerJS WebRTC room for up to 5 players. Share room code/link &amp; mix in AI Bots!</p>
+              </div>
+              <button id="btn-host-room" class="btn btn-magenta">HOST ROOM (UP TO 5P)</button>
+            </div>
+
+            <!-- Join WebRTC Room -->
+            <div class="mode-box">
+              <div>
+                <h3>🎯 JOIN WEBRTC DUEL</h3>
+                <p>Enter a friend's 5-character Cyber Room Code to connect directly over PeerJS WebRTC.</p>
+              </div>
+              <div class="join-row">
+                <input
+                  id="input-room-code"
+                  class="cyber-input"
+                  type="text"
+                  maxlength="8"
+                  placeholder="CODE"
+                />
+                <button id="btn-join-room" class="btn btn-gold">JOIN</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="how-strip">
+            <div class="how-item">
+              <div class="how-badge">1</div>
+              <div><strong>GRAVITY DROP:</strong> Pistols release from sky-clamps and tumble downward under gravity.</div>
+            </div>
+            <div class="how-item">
+              <div class="how-badge">2</div>
+              <div><strong>RECOIL FLIP:</strong> Touching/clicking fires a plasma slug — recoil kicks &amp; spins your pistol!</div>
+            </div>
+            <div class="how-item">
+              <div class="how-badge">3</div>
+              <div><strong>INSTANT OUT:</strong> Hit enemy pistols to shatter them. Get hit by rival fire and you're out!</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2. WEBRTC LOBBY OVERLAY (UP TO 5 PLAYERS + BOTS) -->
+      <div id="screen-lobby" class="overlay-screen hidden">
+        <div class="cyber-card">
+          <div class="lobby-topbar">
+            <div class="room-code-box">
+              <span style="font-family: var(--font-display); font-size: 11px; color: var(--text-muted); letter-spacing: 1px;">ROOM CODE</span>
+              <span id="lobby-room-code" class="room-code-pill">-----</span>
+              <button id="btn-copy-code" class="btn btn-ghost">📋 COPY CODE</button>
+              <button id="btn-copy-link" class="btn btn-ghost">🔗 INVITE LINK</button>
+            </div>
+
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <div class="status-pill">
+                <span id="lobby-status-dot" class="status-dot"></span>
+                <span id="lobby-status-text">Connecting PeerJS...</span>
+              </div>
+              <select id="select-broker" class="cyber-select" title="PeerJS Signaling Broker">
+                <option value="embedded">Broker: Arena Direct (/peerjs)</option>
+                <option value="cloud">Broker: Public PeerJS Cloud</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- 5 Gunslinger Slots -->
+          <div id="lobby-slots-grid" class="slots-grid"></div>
+
+          <!-- Match Configuration -->
+          <div class="settings-bar">
+            <div class="setting-group">
+              <label for="set-rounds">First To Win</label>
+              <select id="set-rounds" class="cyber-select">
+                <option value="3">3 Round Wins</option>
+                <option value="5" selected>5 Round Wins</option>
+                <option value="7">7 Round Wins</option>
+              </select>
+            </div>
+            <div class="setting-group">
+              <label for="set-floor">Bottom Arena Field</label>
+              <select id="set-floor" class="cyber-select">
+                <option value="repulsor" selected>Repulsor Bounce (Classic)</option>
+                <option value="loop">Sky-Drop Portal Wrap</option>
+                <option value="hazard">Overload Laser Hazard</option>
+              </select>
+            </div>
+            <div class="setting-group">
+              <label for="set-shield">Pistol Integrity</label>
+              <select id="set-shield" class="cyber-select">
+                <option value="1" selected>1-Hit Instant Out</option>
+                <option value="2">2-Hit Cyber Shield</option>
+              </select>
+            </div>
+            <div class="setting-group">
+              <label for="set-bot-diff">AI Bot Skill</label>
+              <select id="set-bot-diff" class="cyber-select">
+                <option value="rookie">Rookie Drifter</option>
+                <option value="outlaw" selected>Neon Outlaw</option>
+                <option value="sheriff">Cyber-Sheriff</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="lobby-footer">
+            <button id="btn-lobby-back" class="btn btn-ghost">← LEAVE ROOM</button>
+            <span id="lobby-footer-hint" class="lobby-hint">
+              Tip: Share the Invite Link or open it in extra tabs to connect up to 5 WebRTC players!
+            </span>
+            <button id="btn-start-match" class="btn btn-cyan">⚡ LAUNCH CYBER DUEL</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 3. CHAMPIONSHIP VICTORY OVERLAY -->
+      <div id="screen-victory" class="overlay-screen hidden">
+        <div class="cyber-card victory-card">
+          <span class="eyebrow-tag">CHAMPIONSHIP DECIDED</span>
+          <h2 id="victory-title" class="game-title" style="font-size: 30px; margin-top: 6px;">CYAN SUNDANCE WINS!</h2>
+          <p id="victory-subtitle" class="game-subtitle">Fastest trigger in Neon Gulch</p>
+
+          <div id="victory-standings" class="standings-list"></div>
+
+          <div style="display: flex; justify-content: center; gap: 12px; flex-wrap: wrap;">
+            <button id="btn-victory-rematch" class="btn btn-cyan">↻ PLAY REMATCH</button>
+            <button id="btn-victory-lobby" class="btn btn-magenta">⚙ ROOM LOBBY</button>
+            <button id="btn-victory-menu" class="btn btn-ghost">MAIN MENU</button>
+          </div>
+        </div>
+      </div>
+  </div>
+
+  <!-- TOAST NOTIFICATION -->
+  <div id="toast-banner" class="hidden"></div>
+
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>

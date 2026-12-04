@@ -1,0 +1,10 @@
+{
+  "name": "Neon Outlaw: Pistol Drop",
+  "short_name": "Neon Outlaw",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#060510",
+  "theme_color": "#060510"
+}
