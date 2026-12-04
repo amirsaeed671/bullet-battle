@@ -2,7 +2,7 @@ import { MAX_PLAYERS, OUTLAW_SLOTS, PHYSICS, BOT_DIFFICULTIES, DEFAULT_SETTINGS 
 import { sound } from './audio.js';
 import { DuelPhysicsWorld } from './physics.js';
 import { CyberWestRenderer } from './renderer.js';
-import { PeerNetworkManager, ClientStateInterpolator } from './network.js';
+import { PeerNetworkManager, ClientStateInterpolator, iceServersReady } from './network.js';
 
 // DOM Elements
 const canvas = document.getElementById('game-canvas');
@@ -84,6 +84,7 @@ const brokerReady = fetch('/api/health', { cache: 'no-store' })
     embeddedBrokerAvailable = false;
   })
   .finally(() => {
+    net.embeddedAvailable = embeddedBrokerAvailable;
     const embeddedOpt = selectBroker.querySelector('option[value="embedded"]');
     if (!embeddedBrokerAvailable) {
       if (embeddedOpt) embeddedOpt.disabled = true;
@@ -298,8 +299,8 @@ const net = new PeerNetworkManager({
     lobbyStatusText.textContent = text;
     lobbyStatusDot.className = 'status-dot' + (state === 'connected' ? ' connected' : '');
   },
-  onError(msg) {
-    showToast(`⚠ ${msg}`, 4000);
+  onError(msg, duration = 4000) {
+    showToast(`⚠ ${msg}`, duration);
   },
   onPeerJoined(info) {
     showToast(`⚡ ${info.name} joined via WebRTC!`);
@@ -381,10 +382,43 @@ function setScreen(next) {
   }
 }
 
+// Clear everything left over from a previous room so a new host/join session never
+// flashes the old room code, players or settings while the new connection comes up.
+function resetLobbyUI(mode) {
+  const isHost = mode === 'host';
+  lobbyRoomCode.textContent = isHost ? '-----' : (inputRoomCode.value || '-----').trim().toUpperCase();
+  lobbyStatusText.textContent = isHost ? 'Creating room...' : 'Connecting...';
+  lobbyStatusDot.className = 'status-dot';
+  currentSettings = { ...DEFAULT_SETTINGS };
+  setRounds.value = String(DEFAULT_SETTINGS.roundsToWin);
+  setFloor.value = DEFAULT_SETTINGS.floorMode;
+  setShield.value = String(DEFAULT_SETTINGS.shieldHits);
+  setBotDiff.value = DEFAULT_SETTINGS.botDifficulty;
+  for (const el of [setRounds, setFloor, setShield, setBotDiff, selectBroker]) el.disabled = true;
+  btnCopyCode.disabled = true;
+  btnCopyLink.disabled = true;
+  btnStartMatch.classList.toggle('hidden', !isHost);
+  btnStartMatch.disabled = true;
+  lobbyFooterHint.textContent = isHost ? 'Setting up your room...' : 'Connecting to the host...';
+  lobbySlotsGrid.innerHTML = '';
+  for (let s = 0; s < MAX_PLAYERS; s++) {
+    const card = document.createElement('div');
+    card.className = 'slot-card empty';
+    card.innerHTML = `
+      <span class="slot-role">SLOT #${s + 1}</span>
+      <div class="slot-gun-icon" style="opacity:0.25;">🔫</div>
+      <div class="slot-name" style="color:var(--text-muted);">${s === 0 ? 'Connecting...' : '—'}</div>
+    `;
+    lobbySlotsGrid.appendChild(card);
+  }
+}
+
 // Render 5-Slot WebRTC Lobby UI
 function renderLobbyUI(lobby) {
   if (!lobby) return;
   const isHost = net.role === 'host';
+  btnCopyCode.disabled = false;
+  btnCopyLink.disabled = false;
   lobbyRoomCode.textContent = lobby.roomCode || '-----';
   selectBroker.value = lobby.brokerMode || resolveBroker();
   selectBroker.disabled = !isHost;
@@ -508,8 +542,12 @@ btnHostRoom.addEventListener('click', async () => {
   sessionMode = 'host';
   localSlot = 0;
   const myName = (inputCallsign.value || 'CYAN SUNDANCE').trim() || 'CYAN SUNDANCE';
+  net.disconnect();
+  net.settings = { ...DEFAULT_SETTINGS };
+  resetLobbyUI('host');
   setScreen('lobby');
-  await brokerReady;
+  await Promise.all([brokerReady, iceServersReady]);
+  if (sessionMode !== 'host' || appState !== 'lobby') return; // user backed out meanwhile
   net.hostRoom(myName, resolveBroker());
 });
 
@@ -532,8 +570,12 @@ async function triggerJoinRoom(codeOverride = null, brokerOverride = null) {
   }
   sessionMode = 'client';
   const myName = (inputCallsign.value || 'OUTLAW').trim() || 'OUTLAW';
+  net.disconnect();
+  inputRoomCode.value = code;
+  resetLobbyUI('client');
   setScreen('lobby');
-  await brokerReady;
+  await Promise.all([brokerReady, iceServersReady]);
+  if (sessionMode !== 'client' || appState !== 'lobby') return; // user backed out meanwhile
   net.joinRoom(code, myName, resolveBroker(brokerOverride));
 }
 
@@ -755,6 +797,11 @@ window.addEventListener('keydown', (e) => {
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
 window.addEventListener('resize', queueFit);
+// Phones suspend the signaling socket in the background; reconnect as soon as we're visible again
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') net.resumeSignaling();
+});
+window.addEventListener('online', () => net.resumeSignaling());
 window.addEventListener('orientationchange', () => setTimeout(fitStage, 120));
 document.addEventListener('fullscreenchange', queueFit);
 if (window.visualViewport) window.visualViewport.addEventListener('resize', queueFit);
