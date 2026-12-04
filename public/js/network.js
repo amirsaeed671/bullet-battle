@@ -1,11 +1,27 @@
 import { MAX_PLAYERS, OUTLAW_SLOTS, DEFAULT_SETTINGS } from './constants.js';
 import { shortestAngleDiff, normalizeAngle } from './physics.js';
 
-const ICE_SERVERS = [
+const STUN_SERVERS = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
   { urls: 'stun:global.stun.twilio.com:3478' }
 ];
+
+// STUN alone can't connect two phones behind carrier-grade / symmetric NAT (typical on
+// mobile data). If the deployment exposes /api/ice-servers with TURN relay credentials,
+// they're added here so those players can still connect through a relay.
+let ICE_SERVERS = STUN_SERVERS;
+export const iceServersReady = fetch('/api/ice-servers', { cache: 'no-store' })
+  .then((r) => (r.ok ? r.json() : null))
+  .then((j) => {
+    if (j && Array.isArray(j.iceServers) && j.iceServers.length) {
+      ICE_SERVERS = [...STUN_SERVERS, ...j.iceServers];
+    }
+  })
+  .catch(() => {});
+
+const JOIN_RETRIES = 3;        // retries while the host's room isn't registered yet / is reconnecting
+const JOIN_RETRY_DELAY = 2000;
 
 const ROOM_PREFIX = 'cyberwest-duel-';
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -24,6 +40,9 @@ export class PeerNetworkManager {
     this.peer = null;
     this.role = 'offline'; // 'offline' | 'host' | 'client'
     this.brokerMode = 'embedded'; // 'embedded' | 'cloud'
+    this.embeddedAvailable = false; // set by main.js after probing /api/health
+    this.retryTimer = null;
+    this.reconnectTimer = null;
     this.roomCode = '';
     this.localPeerId = '';
     this.localSlot = 0;
@@ -83,9 +102,55 @@ export class PeerNetworkManager {
       try { this.peer.destroy(); } catch (_) {}
       this.peer = null;
     }
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     this.role = 'offline';
     this.roomCode = '';
     this.matchActive = false;
+    this.slots = [];
+  }
+
+  altBroker(mode) {
+    if (mode === 'embedded') return 'cloud';
+    return this.embeddedAvailable ? 'embedded' : null;
+  }
+
+  // Mobile browsers drop the signaling WebSocket when the page is backgrounded
+  // (e.g. switching apps to share the room code). Without reconnecting, the host's
+  // room code vanishes from the broker and nobody can join.
+  watchSignaling(peer) {
+    peer.on('disconnected', () => {
+      if (this.peer !== peer || peer.destroyed) return;
+      this.cb.onStatus?.('Signaling lost • Reconnecting...', 'connecting');
+      this.scheduleReconnect(peer, 800);
+    });
+  }
+
+  scheduleReconnect(peer, delay) {
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      if (this.peer !== peer || peer.destroyed || !peer.disconnected) return;
+      try {
+        peer.reconnect();
+      } catch (_) {}
+      // Keep trying while the page is visible until the socket is back
+      this.scheduleReconnect(peer, 3000);
+    }, delay);
+  }
+
+  // Called by main.js when the page becomes visible again
+  resumeSignaling() {
+    const peer = this.peer;
+    if (peer && !peer.destroyed && peer.disconnected) {
+      this.scheduleReconnect(peer, 0);
+    }
   }
 
   // =========================================================================
@@ -129,7 +194,7 @@ export class PeerNetworkManager {
 
     let opened = false;
     const fallbackTimer = setTimeout(() => {
-      if (!opened && this.role === 'host' && this.brokerMode === 'embedded') {
+      if (!opened && this.role === 'host' && this.peer === peer && this.brokerMode === 'embedded') {
         // Automatic fallback to Public PeerJS Cloud if embedded broker isn't reachable
         this.hostRoom(this.localName, 'cloud', this.roomCode);
       }
@@ -137,6 +202,7 @@ export class PeerNetworkManager {
 
     const peer = new window.Peer(targetPeerId, this.buildPeerOptions(this.brokerMode));
     this.peer = peer;
+    this.watchSignaling(peer);
 
     peer.on('open', (id) => {
       opened = true;
@@ -152,7 +218,12 @@ export class PeerNetworkManager {
     });
 
     peer.on('error', (err) => {
+      if (this.peer !== peer) return; // stale peer from a previous session
       clearTimeout(fallbackTimer);
+      if (opened && (err?.type === 'network' || err?.type === 'socket-error' || err?.type === 'socket-closed' || err?.type === 'server-error')) {
+        // Transient signaling loss after the room was up: the 'disconnected' handler reconnects.
+        return;
+      }
       if (err?.type === 'unavailable-id') {
         // Room code collision: generate fresh code
         this.hostRoom(this.localName, this.brokerMode, generateRoomCode());
@@ -389,7 +460,7 @@ export class PeerNetworkManager {
   // =========================================================================
   // JOIN ROOM AS CLIENT PEER (WebRTC DataConnection to Host)
   // =========================================================================
-  joinRoom(roomCode, playerName, preferredBroker = 'embedded', triedFallback = false) {
+  joinRoom(roomCode, playerName, preferredBroker = 'cloud', triedFallback = false, attempt = 0) {
     this.disconnect();
     const cleanCode = (roomCode || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
     if (!cleanCode) {
@@ -409,19 +480,24 @@ export class PeerNetworkManager {
 
     const peer = new window.Peer(undefined, this.buildPeerOptions(this.brokerMode));
     this.peer = peer;
+    this.watchSignaling(peer);
 
     let connectedToHost = false;
+    // ICE through a TURN relay on mobile networks can take a while, so be patient
     const connectTimeout = setTimeout(() => {
-      if (!connectedToHost && this.role === 'client') {
-        if (!triedFallback) {
-          const altBroker = this.brokerMode === 'embedded' ? 'cloud' : 'embedded';
-          this.joinRoom(cleanCode, this.localName, altBroker, true);
+      if (!connectedToHost && this.role === 'client' && this.peer === peer) {
+        const alt = triedFallback ? null : this.altBroker(this.brokerMode);
+        if (alt) {
+          this.joinRoom(cleanCode, this.localName, alt, true);
         } else {
           this.disconnect();
-          this.cb.onError?.(`Could not find active Room "${cleanCode}". Double-check the code with the Host!`);
+          this.cb.onError?.(
+            `Timed out connecting to Room "${cleanCode}". The networks may block direct peer-to-peer links — try the same Wi-Fi.`
+          );
+          this.cb.onHostClosed?.();
         }
       }
-    }, 6500);
+    }, 15000);
 
     peer.on('open', (myId) => {
       this.localPeerId = myId;
@@ -448,7 +524,7 @@ export class PeerNetworkManager {
 
       conn.on('close', () => {
         clearTimeout(connectTimeout);
-        if (this.role === 'client') {
+        if (this.role === 'client' && this.peer === peer) {
           this.disconnect();
           this.cb.onError?.('Disconnected from Host room.');
           this.cb.onHostClosed?.();
@@ -457,19 +533,56 @@ export class PeerNetworkManager {
 
       conn.on('error', (err) => {
         clearTimeout(connectTimeout);
-        this.cb.onError?.(`WebRTC Connection Error: ${err?.message || 'Failed'}`);
+        if (this.peer !== peer) return;
+        if (!connectedToHost && /negotiation/i.test(err?.message || err?.type || '')) {
+          this.cb.onError?.(
+            'Found the room, but the two networks blocked a direct connection (common on mobile data). Try both devices on the same Wi-Fi.',
+            6000
+          );
+        } else {
+          this.cb.onError?.(`WebRTC Connection Error: ${err?.message || 'Failed'}`);
+        }
       });
     });
 
     peer.on('error', (err) => {
+      if (this.peer !== peer) return; // stale peer from a previous attempt
+      if (connectedToHost && (err?.type === 'network' || err?.type === 'socket-error' || err?.type === 'socket-closed' || err?.type === 'server-error')) {
+        return; // signaling blip after the DataChannel is up: gameplay doesn't need it
+      }
       clearTimeout(connectTimeout);
-      if (!connectedToHost && !triedFallback) {
-        const altBroker = this.brokerMode === 'embedded' ? 'cloud' : 'embedded';
-        this.joinRoom(cleanCode, this.localName, altBroker, true);
+
+      // Host's room id isn't on the broker (host still starting, or reconnecting after
+      // their phone was backgrounded). Wait and retry on the same broker.
+      if (err?.type === 'peer-unavailable' && !connectedToHost) {
+        if (attempt < JOIN_RETRIES) {
+          this.cb.onStatus?.(`Waiting for Room ${cleanCode}... (retry ${attempt + 1}/${JOIN_RETRIES})`, 'connecting');
+          const name = this.localName;
+          const broker = this.brokerMode;
+          this.disconnect();
+          this.retryTimer = setTimeout(() => {
+            this.retryTimer = null;
+            this.joinRoom(cleanCode, name, broker, triedFallback, attempt + 1);
+          }, JOIN_RETRY_DELAY);
+          return;
+        }
+        this.disconnect();
+        this.cb.onError?.(
+          `Room "${cleanCode}" not found. Check the code, and make sure the host keeps the game open on screen.`,
+          6000
+        );
+        this.cb.onHostClosed?.();
+        return;
+      }
+
+      const alt = !connectedToHost && !triedFallback ? this.altBroker(this.brokerMode) : null;
+      if (alt) {
+        this.joinRoom(cleanCode, this.localName, alt, true);
         return;
       }
       this.disconnect();
-      this.cb.onError?.(`Room "${cleanCode}" unreachable (${err?.type || 'network error'}).`);
+      this.cb.onError?.(`Couldn't reach the matchmaking server (${err?.type || 'network error'}). Check your connection and retry.`);
+      this.cb.onHostClosed?.();
     });
   }
 
