@@ -73,9 +73,14 @@ export const PHYSICS = {
   ANGULAR_DAMPING: 3.4,        // smooth decay from fast recoil flip -> aimable sweep
 
   // Weapon & Projectiles
-  MAX_AMMO: 6,                 // 6-chamber cyber revolver
+  MAX_AMMO: 4,                 // 4-round magazine
   FIRE_COOLDOWN: 0.19,         // min seconds between trigger pulls
   AMMO_REGEN_TIME: 0.62,       // seconds to recharge 1 plasma chamber
+
+  // Overheat penalty: emptying the whole magazine within RAPID_DUMP_WINDOW
+  // locks the trigger (and pauses chamber regen) for OVERHEAT_PENALTY seconds.
+  RAPID_DUMP_WINDOW: 1.2,
+  OVERHEAT_PENALTY: 1.5,
   BULLET_SPEED: 1040,          // px/s kinetic plasma slug speed
   BULLET_RADIUS: 5.5,
   BULLET_LIFETIME: 2.2,

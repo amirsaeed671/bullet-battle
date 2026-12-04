@@ -722,7 +722,7 @@ export class CyberWestRenderer {
 
     ctx.restore(); // end rotated gun space
 
-    // 3. Upright Callsign & 6-Chamber Indicator Floating Above Pistol
+    // 3. Upright Callsign & Magazine Indicator Floating Above Pistol
     const labelY = -42;
     ctx.textAlign = 'center';
     ctx.font = isLocal
@@ -737,14 +737,22 @@ export class CyberWestRenderer {
     ctx.fillStyle = isLocal ? '#ffffff' : color;
     ctx.fillText(tagText, 0, labelY);
 
-    // 6-Chamber Ammo Pips beneath name tag
+    // Magazine ammo pips beneath name tag (blink red while overheated)
     const pipW = 5;
     const gap = 2.5;
     const totalW = PHYSICS.MAX_AMMO * pipW + (PHYSICS.MAX_AMMO - 1) * gap;
     let startX = -totalW * 0.5;
     for (let i = 0; i < PHYSICS.MAX_AMMO; i++) {
       ctx.fillStyle = i < gun.ammo ? color : 'rgba(255,255,255,0.16)';
+      if (gun.overheat > 0) {
+        const blink = 0.45 + 0.55 * Math.abs(Math.sin(performance.now() * 0.012));
+        ctx.fillStyle = `rgba(255, 59, 48, ${blink.toFixed(2)})`;
+      }
       ctx.fillRect(startX + i * (pipW + gap), labelY + 6, pipW, 3.2);
+    }
+    if (gun.overheat > 0) {
+      ctx.fillStyle = '#ff3b30';
+      ctx.fillText(`OVERHEAT ${gun.overheat.toFixed(1)}s`, 0, labelY + 22);
     }
 
     ctx.restore();
