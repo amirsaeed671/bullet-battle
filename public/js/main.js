@@ -29,6 +29,7 @@ const canvasStage = document.getElementById('canvas-stage');
 const btnQuickBot = document.getElementById('btn-quick-bot');
 const btnHostRoom = document.getElementById('btn-host-room');
 const btnJoinRoom = document.getElementById('btn-join-room');
+const joinStatus = document.getElementById('join-status');
 
 const lobbyRoomCode = document.getElementById('lobby-room-code');
 const btnCopyCode = document.getElementById('btn-copy-code');
@@ -296,6 +297,7 @@ function handleGameEvent(ev) {
 // PeerJS WebRTC Network Manager
 const net = new PeerNetworkManager({
   onStatus(text, state) {
+    if (joining) joinStatus.textContent = `${text} • Tap again to cancel`;
     lobbyStatusText.textContent = text;
     lobbyStatusDot.className = 'status-dot' + (state === 'connected' ? ' connected' : '');
   },
@@ -318,6 +320,8 @@ const net = new PeerNetworkManager({
     returnToMainMenu();
   },
   onJoinedRoom({ slot, roomCode, lobby }) {
+    if (sessionMode !== 'client') return;
+    setJoining(false);
     localSlot = slot;
     lobbyRoomCode.textContent = roomCode;
     setScreen('lobby');
@@ -365,6 +369,7 @@ const net = new PeerNetworkManager({
 // Screen Switcher
 function setScreen(next) {
   appState = next;
+  if (joining) setJoining(false);
   screenMenu.classList.toggle('hidden', next !== 'menu');
   screenLobby.classList.toggle('hidden', next !== 'lobby');
   screenVictory.classList.toggle('hidden', next !== 'victory');
@@ -560,7 +565,35 @@ selectBroker.addEventListener('change', () => {
 });
 
 // 3. Join PeerJS WebRTC Room
+// Joining stays on the menu with a spinner on the JOIN button until the host has
+// actually accepted us (welcome message); only then do we switch to the lobby.
+let joining = false;
+
+function setJoining(on, statusText = '') {
+  joining = on;
+  btnJoinRoom.classList.toggle('is-loading', on);
+  btnJoinRoom.innerHTML = on ? '<span class="btn-spinner" aria-hidden="true"></span>JOINING' : 'JOIN';
+  btnJoinRoom.setAttribute('aria-busy', on ? 'true' : 'false');
+  btnJoinRoom.title = on ? 'Tap to cancel' : '';
+  inputRoomCode.disabled = on;
+  btnHostRoom.disabled = on;
+  btnQuickBot.disabled = on;
+  joinStatus.textContent = statusText;
+  joinStatus.classList.toggle('hidden', !on || !statusText);
+}
+
+function cancelJoin() {
+  net.disconnect();
+  sessionMode = 'none';
+  setJoining(false);
+  showToast('Join cancelled.');
+}
+
 async function triggerJoinRoom(codeOverride = null, brokerOverride = null) {
+  if (joining) {
+    cancelJoin();
+    return;
+  }
   sound.init();
   const code = (codeOverride || inputRoomCode.value || '').trim().toUpperCase();
   if (!code) {
@@ -573,9 +606,9 @@ async function triggerJoinRoom(codeOverride = null, brokerOverride = null) {
   net.disconnect();
   inputRoomCode.value = code;
   resetLobbyUI('client');
-  setScreen('lobby');
+  setJoining(true, `Connecting to Room ${code}... • Tap again to cancel`);
   await Promise.all([brokerReady, iceServersReady]);
-  if (sessionMode !== 'client' || appState !== 'lobby') return; // user backed out meanwhile
+  if (!joining || sessionMode !== 'client') return; // cancelled meanwhile
   net.joinRoom(code, myName, resolveBroker(brokerOverride));
 }
 
